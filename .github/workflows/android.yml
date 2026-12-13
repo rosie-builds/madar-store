@@ -1,0 +1,85 @@
+name: Android release
+
+# Builds a signed arm64 release APK. Pushing a tag like v1.0.0 publishes the
+# APK to a GitHub Release; running it by hand keeps the APK as an artifact.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Write signing key
+        # Set these four repository secrets to sign with your own key.
+        # Without them the workflow creates a throwaway key so the build
+        # still produces an installable APK.
+        run: |
+          # android/keys/ is not in git (and is gitignored), so it has to exist
+          # before either branch writes a keystore into it. Without this the
+          # secret-signed path fails on a bare `base64 -d >` into a missing dir.
+          mkdir -p android/keys
+          if [ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
+            echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > android/keys/release.jks
+          else
+            keytool -genkeypair -v -keystore android/keys/release.jks \
+              -keyalg RSA -keysize 2048 -validity 10000 -alias madar \
+              -storepass madar-ci-pass -keypass madar-ci-pass \
+              -dname "CN=MADAR, OU=Store, O=MADAR, L=Cairo, C=EG"
+          fi
+          cat > android/key.properties <<EOF
+          storeFile=keys/release.jks
+          storePassword=${ANDROID_STORE_PASSWORD:-madar-ci-pass}
+          keyAlias=${ANDROID_KEY_ALIAS:-madar}
+          keyPassword=${ANDROID_KEY_PASSWORD:-madar-ci-pass}
+          EOF
+        env:
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+
+      - name: Dependencies
+        run: flutter pub get
+
+      - name: Analyse and test
+        run: |
+          flutter analyze
+          flutter test
+
+      - name: Build arm64 release APK
+        run: flutter build apk --release --target-platform android-arm64
+
+      - name: Name the artifact
+        run: |
+          mkdir -p out
+          cp build/app/outputs/flutter-apk/app-release.apk \
+             "out/madar-${GITHUB_REF_NAME:-manual}-arm64.apk"
+          ls -l out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: madar-apk
+          path: out/*.apk
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: out/*.apk
+          generate_release_notes: true
