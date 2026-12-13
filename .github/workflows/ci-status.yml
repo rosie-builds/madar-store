@@ -100,6 +100,25 @@ jobs:
             git add "runs/${RUN_ID}.md"
           fi
 
+          # On a push trigger there is no triggering run, so record the most recent
+          # failed run instead. That is what makes a failure from before this
+          # workflow existed readable at all.
+          if [ -z "${RUN_ID:-}" ]; then
+            LAST_FAILED=$(gh run list --repo "$REPO" --status failure --limit 1 --json databaseId | jq -r '.[0].databaseId // empty')
+            if [ -n "$LAST_FAILED" ]; then
+              {
+                echo "# Last failed run #${LAST_FAILED}"
+                echo
+                echo "https://github.com/${REPO}/actions/runs/${LAST_FAILED}"
+                echo
+                echo '```'
+                gh run view "$LAST_FAILED" --repo "$REPO" --log-failed 2>/dev/null | tail -n 200 || echo "(no failed-step log available)"
+                echo '```'
+              } > runs/last-failure.md
+              git add runs/last-failure.md
+            fi
+          fi
+
           git commit -q -m "ci-status: ${RUN_NAME:-snapshot} ${RUN_CONCLUSION:-push}" || echo "nothing to commit"
           for i in 1 2 3; do
             if git push -q origin ci-status; then echo "pushed ci-status"; break; fi
